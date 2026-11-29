@@ -41,6 +41,17 @@ input[type=date],select{width:100%;font-size:16px;padding:9px;border:1px solid v
 #pick button{flex:1;padding:12px;font-size:15px;border:1px solid var(--warn);background:#fff;color:var(--warn);border-radius:8px}
 #last{margin-top:8px;font-size:13px;color:var(--sub);min-height:1em}
 .ctrl{display:flex;gap:8px;margin-top:8px}
+#flash .seat{display:block;margin-top:12px;font-size:46px;font-weight:800;line-height:1.1}
+#flash .seat.none{font-size:18px;font-weight:600;opacity:.9}
+#lastBox{display:none;margin-top:8px;padding:10px 12px;border-radius:10px;background:var(--okbg);color:var(--ok);align-items:center;gap:12px}
+#lastBox.warn{background:var(--warnbg);color:var(--warn)}
+#lastBox .ln{flex:1;min-width:0;font-weight:700;font-size:15px;overflow-wrap:anywhere}
+#lastBox .ls{font-size:30px;font-weight:800;white-space:nowrap}
+li .seatTag{display:inline-block;margin-left:6px;padding:1px 7px;border-radius:6px;background:#eef3f8;color:var(--acc);font-weight:700;font-size:12px}
+li .seatTag.none{color:var(--sub);font-weight:400}
+li.seatEdit{gap:6px;padding-top:0;background:#f7f9fb}
+li.seatEdit input{flex:1;min-width:0;font-size:16px;padding:8px;border:1px solid var(--line);border-radius:8px}
+li.seatEdit button.save{border-color:var(--acc);background:var(--acc);color:#fff}
 .modes{display:flex;gap:6px;margin-bottom:8px}
 .modes button{flex:1;padding:10px;font-size:15px;border:1px solid var(--line);background:#fff;border-radius:8px;color:var(--ink)}
 .modes button.on{background:var(--acc);color:#fff;border-color:var(--acc)}
@@ -112,6 +123,7 @@ li.conf{background:var(--warnbg)}
       <div id="flash"></div>
     </div>
     <div id="pick" class="row"></div>
+    <div id="lastBox"><div class="ln" id="lastName"></div><div class="ls" id="lastSeat"></div></div>
     <div id="last"></div>
     <div class="zoomRow" id="zoomRow" style="display:none"><span>ズーム</span><input type="range" id="zoom" min="1" max="1" step="0.1" value="1"><b id="zoomVal">1.0x</b></div>
     <div class="ctrl">
@@ -142,7 +154,15 @@ li.conf{background:var(--warnbg)}
 const $ = id => document.getElementById(id);
 const norm = s => String(s).normalize("NFKC").replace(/\s+/g, " ").trim().toUpperCase();
 const dateEl = $("date"), cohortEl = $("cohort");
-let PEOPLE = [], COHORTS = [], marks = [], filter = "all", confirmKey = null, busy = 0, pollTimer = null, reqSeq = 0;
+let PEOPLE = [], COHORTS = [], marks = [], filter = "all", confirmKey = null, busy = 0, pollTimer = null, reqSeq = 0, rosterSig = "", seatEditKey = null;
+async function saveSeat(p, val, btn) {
+  btn.disabled = true; btn.textContent = "保存中…"; busy++;
+  try {
+    const r = await call("setSeat", p.cohort, p.name, String(val || "").trim());
+    rosterSig = JSON.stringify(r.roster); setRoster(r.roster); seatEditKey = null; render();
+  } catch (e) { btn.disabled = false; btn.textContent = "保存"; showResult("ng", "席を保存できませんでした", "もう一度お試しください"); }
+  finally { busy--; }
+}
 
 function today() { const d = new Date(); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); }
 dateEl.value = today();
@@ -165,10 +185,11 @@ async function load(first) {
   try {
     const d = await call("getData", date);
     if (seq !== reqSeq || date !== dateEl.value) return;
-    if (first || d.roster.length !== PEOPLE.length) setRoster(d.roster);
+    const sig = JSON.stringify(d.roster);
+    if (first || sig !== rosterSig) { rosterSig = sig; setRoster(d.roster); }
     marks = d.marks;
     setConn("同期中 ・ 他の端末の読み取りも数秒で反映されます");
-    render();
+    if (!seatEditKey) render();
   } catch (e) { setConn(!IN_GAS && !API_URL ? "API_URLが設定されていません" : "接続できません。通信状況を確認してください"); }
 }
 function setRoster(r) {
@@ -197,12 +218,27 @@ function render() {
     const b = document.createElement("b"); b.textContent = p.name;
     const s = document.createElement("span");
     s.textContent = (cohortEl.value ? "" : p.cohort + " ・ ") + "No." + p.no + (m ? " ・ " + m.time + (m.method === "手動" ? "（手動）" : "") : "");
+    const tag = document.createElement("span"); tag.className = "seatTag" + (p.seat ? "" : " none"); tag.textContent = p.seat ? "席 " + p.seat : "席 未設定";
+    s.append(tag);
     nm.append(b, s);
     const chip = document.createElement("span"); chip.className = "chip " + (m ? "p" : "a"); chip.textContent = m ? "出席" : "未出席";
     const btn = document.createElement("button"); btn.type = "button";
     btn.textContent = m ? (confirmKey === k ? "取消する" : "取消") : "出席にする";
     btn.onclick = () => m ? cancelMark(p, k) : addMark(p, "manual");
-    li.append(nm, chip, btn); ul.append(li);
+    const sb = document.createElement("button"); sb.type = "button"; sb.textContent = "席";
+    sb.onclick = () => { seatEditKey = seatEditKey === k ? null : k; render(); };
+    li.append(nm, chip, sb, btn); ul.append(li);
+    if (seatEditKey === k) {
+      const ed = document.createElement("li"); ed.className = "seatEdit";
+      const inp = document.createElement("input"); inp.type = "text"; inp.value = p.seat || ""; inp.placeholder = "例：A-12、3番"; inp.setAttribute("aria-label", p.name + " の席");
+      const sv = document.createElement("button"); sv.type = "button"; sv.className = "save"; sv.textContent = "保存";
+      const cc = document.createElement("button"); cc.type = "button"; cc.textContent = "閉じる";
+      const save = () => saveSeat(p, inp.value, sv);
+      sv.onclick = save; inp.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); save(); } };
+      cc.onclick = () => { seatEditKey = null; render(); };
+      ed.append(inp, sv, cc); ul.append(ed);
+      setTimeout(() => { try { inp.focus(); } catch (e) {} }, 0);
+    }
   }
   $("nP").textContent = np; $("nA").textContent = ts.length - np; $("nT").textContent = ts.length;
 }
@@ -218,14 +254,25 @@ function beep(kind) {
     o.connect(g); g.connect(actx.destination); o.start(); o.stop(actx.currentTime + 0.4);
   } catch (e) {}
 }
-function showResult(kind, title, sub) {
+function seatLabel(p) { return p && p.seat ? "席 " + p.seat : ""; }
+function showLast(p, kind) {
+  const box = $("lastBox"); box.style.display = "flex"; box.className = kind === "warn" ? "warn" : "";
+  $("lastName").textContent = p.name + "（" + p.cohort + "）";
+  $("lastSeat").textContent = p.seat ? "席 " + p.seat : "席 未設定";
+}
+function showResult(kind, title, sub, person) {
   const f = $("flash"); f.className = kind; f.textContent = title;
   if (sub) { const s = document.createElement("small"); s.textContent = sub; f.append(s); }
+  if (person) {
+    const st = document.createElement("span"); st.className = "seat" + (person.seat ? "" : " none");
+    st.textContent = person.seat ? "席 " + person.seat : "席は未設定です"; f.append(st);
+    showLast(person, kind);
+  }
   const l = $("last"); l.textContent = "直前：" + title + (sub ? "（" + sub + "）" : "");
   beep(kind);
   try { if (navigator.vibrate) navigator.vibrate(kind === "ok" ? 80 : [60, 60, 60]); } catch (e) {}
   clearTimeout(flashTimer);
-  flashTimer = setTimeout(() => { f.className = ""; f.textContent = ""; }, kind === "ok" ? 1300 : 2200);
+  flashTimer = setTimeout(() => { f.className = ""; f.textContent = ""; }, person ? (kind === "ok" ? 2000 : 2600) : (kind === "ok" ? 1300 : 2200));
 }
 
 async function addMark(p, method) {
@@ -233,8 +280,8 @@ async function addMark(p, method) {
   try {
     const r = await call("addMark", dateEl.value, p.cohort, p.no, p.name, method);
     marks = r.marks; render();
-    if (r.status === "dup") showResult("warn", "読み取り済み：" + p.name, p.cohort + " ・ " + r.time + " に出席済み");
-    else showResult("ok", "✓ " + p.name, p.cohort + " ・ 出席 " + r.time);
+    if (r.status === "dup") showResult("warn", "読み取り済み：" + p.name, p.cohort + " ・ " + r.time + " に出席済み", p);
+    else showResult("ok", "✓ " + p.name, p.cohort + " ・ 出席 " + r.time, p);
   } catch (e) { showResult("ng", "保存に失敗しました", "もう一度読み取ってください"); }
   finally { busy--; }
 }
@@ -269,7 +316,7 @@ function handleText(text) {
 }
 function record(p) {
   const m = markOf(p);
-  if (m) { showResult("warn", "読み取り済み：" + p.name, p.cohort + " ・ " + m.time + " に出席済み"); return; }
+  if (m) { showResult("warn", "読み取り済み：" + p.name, p.cohort + " ・ " + m.time + " に出席済み", p); return; }
   addMark(p, "qr");
 }
 
