@@ -6,6 +6,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>MIC実習生 QR出欠チェック</title>
 <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/zxing-wasm@3.1.8/dist/iife/reader/index.js"></script>
 <script>
   // ▼ Googleの外（GitHub Pagesなど）でこのファイルを使う場合だけ、ウェブアプリのURL（…/exec）を入れてください。
   //   Apps Scriptのウェブアプリとして開く場合は空のままでOKです。
@@ -26,7 +27,7 @@ label.f{display:block;font-size:12px;color:var(--sub);margin-bottom:3px}
 input[type=date],select{width:100%;font-size:16px;padding:9px;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--ink)}
 #scanner{position:relative;border-radius:12px;overflow:hidden;background:#111;aspect-ratio:4/3}
 #cam{width:100%;height:100%;object-fit:cover;display:block}
-#scanner .frame{position:absolute;left:50%;top:50%;width:58%;aspect-ratio:1;transform:translate(-50%,-50%);border:3px solid rgba(255,255,255,.9);border-radius:14px;box-shadow:0 0 0 999px rgba(0,0,0,.25);pointer-events:none}
+#scanner .frame{position:absolute;left:50%;top:50%;width:62%;aspect-ratio:1;transform:translate(-50%,-50%);border:3px solid rgba(255,255,255,.9);border-radius:14px;box-shadow:0 0 0 999px rgba(0,0,0,.25);pointer-events:none}
 #scanner .hint{position:absolute;left:0;right:0;bottom:8px;text-align:center;color:#fff;font-size:13px;text-shadow:0 1px 2px #000;pointer-events:none}
 #startBox{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;color:#fff;text-align:center;padding:16px}
 #startBox button{font-size:19px;font-weight:700;padding:16px 26px;border:0;border-radius:12px;background:#fff;color:var(--acc)}
@@ -40,6 +41,9 @@ input[type=date],select{width:100%;font-size:16px;padding:9px;border:1px solid v
 #pick button{flex:1;padding:12px;font-size:15px;border:1px solid var(--warn);background:#fff;color:var(--warn);border-radius:8px}
 #last{margin-top:8px;font-size:13px;color:var(--sub);min-height:1em}
 .ctrl{display:flex;gap:8px;margin-top:8px}
+.zoomRow{display:flex;align-items:center;gap:10px;margin-top:8px;font-size:13px;color:var(--sub)}
+.zoomRow input{flex:1}
+.zoomRow b{min-width:3em;text-align:right;color:var(--ink)}
 .ctrl button{flex:1;padding:10px;font-size:14px;border:1px solid var(--line);background:#fff;border-radius:8px;color:var(--ink)}
 #file{display:none}
 .stats{display:flex;gap:8px}
@@ -80,7 +84,7 @@ li.conf{background:var(--warnbg)}
     <div id="scanner">
       <video id="cam" playsinline muted autoplay></video>
       <div class="frame" id="frame" style="display:none"></div>
-      <div class="hint" id="hint" style="display:none">枠の中にQRコードを映してください</div>
+      <div class="hint" id="hint" style="display:none">QRコードを枠の中に大きく映してください（10〜15cmくらい）</div>
       <div id="startBox">
         <button type="button" id="startBtn">📷 スキャン開始</button>
         <p id="startMsg">カメラの使用を求められたら「許可」を押してください</p>
@@ -89,6 +93,7 @@ li.conf{background:var(--warnbg)}
     </div>
     <div id="pick" class="row"></div>
     <div id="last"></div>
+    <div class="zoomRow" id="zoomRow" style="display:none"><span>ズーム</span><input type="range" id="zoom" min="1" max="1" step="0.1" value="1"><b id="zoomVal">1.0x</b></div>
     <div class="ctrl">
       <button type="button" id="stopBtn" style="display:none">⏸ 一時停止</button>
       <button type="button" id="soundBtn">🔊 音あり</button>
@@ -251,21 +256,31 @@ function record(p) {
 // ---- QR検出 ----
 let detector = null;
 if ("BarcodeDetector" in window) { try { detector = new BarcodeDetector({ formats: ["qr_code"] }); } catch (e) { detector = null; } }
+const ZX = window.ZXingWASM || null;
+if (ZX && ZX.prepareZXingModule) { try { ZX.prepareZXingModule({ fireImmediately: true }); } catch (e) {} }
 async function detect(cv, ctx, w, h, inv) {
   if (detector) { try { const r = await detector.detect(cv); if (r && r.length) return r[0].rawValue; } catch (e) {} }
+  const img = ctx.getImageData(0, 0, w, h);
+  if (ZX) {
+    try {
+      const r = await ZX.readBarcodes(img, { formats: ["QRCode"], tryHarder: true, tryInvert: inv !== "dontInvert", maxNumberOfSymbols: 1 });
+      const ok = r && r.find(x => x.isValid && x.text);
+      if (ok) return ok.text;
+    } catch (e) {}
+  }
   if (typeof jsQR !== "function") return null;
-  const r = jsQR(ctx.getImageData(0, 0, w, h).data, w, h, { inversionAttempts: inv });
+  const r = jsQR(img.data, w, h, { inversionAttempts: inv });
   return r && r.data ? r.data : null;
 }
 
 // ---- スキャン（カメラを向けるだけ） ----
-let stream = null, scanning = false, lastText = "", lastAt = 0;
+let stream = null, scanning = false, lastText = "", lastAt = 0, frameNo = 0;
 const cv = document.createElement("canvas"), cctx = cv.getContext("2d", { willReadFrequently: true });
 async function startScan() {
   try { actx = actx || new (window.AudioContext || window.webkitAudioContext)(); if (actx.state === "suspended") await actx.resume(); } catch (e) {}
   $("startMsg").textContent = "カメラを起動しています…";
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 960 } }, audio: false });
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1440 } }, audio: false });
   } catch (e) {
     $("startMsg").textContent = (e && e.name === "NotAllowedError")
       ? "カメラが許可されていません。ブラウザの設定でカメラを許可してから、もう一度押してください。"
@@ -274,13 +289,34 @@ async function startScan() {
     return;
   }
   const v = $("cam"); v.srcObject = stream; await v.play().catch(() => {});
+  setupTrack(stream.getVideoTracks()[0]);
   $("startBox").style.display = "none"; $("frame").style.display = "block"; $("hint").style.display = "block";
   $("stopBtn").style.display = "block"; $("stopBtn").textContent = "⏸ 一時停止";
   scanning = true; loop();
 }
+let track = null;
+function setupTrack(t) {
+  track = t; $("zoomRow").style.display = "none";
+  let caps = {}; try { caps = t.getCapabilities ? t.getCapabilities() : {}; } catch (e) {}
+  const adv = {};
+  if (caps.focusMode && caps.focusMode.includes("continuous")) adv.focusMode = "continuous";
+  if (Object.keys(adv).length) t.applyConstraints({ advanced: [adv] }).catch(() => {});
+  if (caps.zoom && caps.zoom.max > caps.zoom.min) {
+    const z = $("zoom"); z.min = caps.zoom.min; z.max = Math.min(caps.zoom.max, 5); z.step = caps.zoom.step || 0.1;
+    let saved = 0; try { saved = parseFloat(localStorage.getItem("att_zoom")) || 0; } catch (e) {}
+    const init = Math.min(Number(z.max), Math.max(Number(z.min), saved || 1.5));
+    z.value = init; applyZoom(init); $("zoomRow").style.display = "flex";
+  }
+}
+function applyZoom(v) {
+  $("zoomVal").textContent = Number(v).toFixed(1) + "x";
+  if (track) track.applyConstraints({ advanced: [{ zoom: Number(v) }] }).catch(() => {});
+}
+$("zoom").oninput = e => { applyZoom(e.target.value); try { localStorage.setItem("att_zoom", e.target.value); } catch (x) {} };
 function stopScan() {
   scanning = false;
   if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
+  track = null; $("zoomRow").style.display = "none";
   $("startBox").style.display = "flex"; $("startBtn").textContent = "📷 スキャン再開"; $("startMsg").textContent = "";
   $("frame").style.display = "none"; $("hint").style.display = "none"; $("stopBtn").style.display = "none";
 }
@@ -288,9 +324,10 @@ async function loop() {
   if (!scanning) return;
   const v = $("cam");
   if (v.videoWidth && !busy && !picking && !$("flash").className) {
-    // 中央部分を切り出して解析（小さいQRでも読みやすくする）
-    const vw = v.videoWidth, vh = v.videoHeight, side = Math.min(vw, vh) * 0.75;
-    const sx = (vw - side) / 2, sy = (vh - side) / 2, out = Math.min(720, side);
+    // 中央部分を切り出して解析（小さいQRでも読みやすくする）。広め・狭めの2種類を交互に試す
+    frameNo++;
+    const vw = v.videoWidth, vh = v.videoHeight, side = Math.min(vw, vh) * (frameNo % 2 ? 0.62 : 0.4);
+    const sx = (vw - side) / 2, sy = (vh - side) / 2, out = Math.round(Math.min(1000, Math.max(side, 600)));
     cv.width = cv.height = out;
     cctx.drawImage(v, sx, sy, side, side, 0, 0, out, out);
     let t = await detect(cv, cctx, out, out, "dontInvert");
@@ -299,7 +336,7 @@ async function loop() {
       if (!(t === lastText && now - lastAt < 10000)) { lastText = t; lastAt = now; handleText(t); }
     }
   }
-  setTimeout(loop, 150);
+  setTimeout(loop, 60);
 }
 $("startBtn").onclick = startScan;
 $("stopBtn").onclick = stopScan;
