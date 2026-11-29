@@ -41,6 +41,16 @@ input[type=date],select{width:100%;font-size:16px;padding:9px;border:1px solid v
 #pick button{flex:1;padding:12px;font-size:15px;border:1px solid var(--warn);background:#fff;color:var(--warn);border-radius:8px}
 #last{margin-top:8px;font-size:13px;color:var(--sub);min-height:1em}
 .ctrl{display:flex;gap:8px;margin-top:8px}
+.modes{display:flex;gap:6px;margin-bottom:8px}
+.modes button{flex:1;padding:10px;font-size:15px;border:1px solid var(--line);background:#fff;border-radius:8px;color:var(--ink)}
+.modes button.on{background:var(--acc);color:#fff;border-color:var(--acc)}
+#hidBox{position:absolute;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:16px;background:#eef3f8;color:var(--ink);text-align:center}
+#hidBox .big{font-size:42px;line-height:1}
+#hidBox input{width:100%;font-size:18px;padding:12px;border:2px solid var(--acc);border-radius:10px;text-align:center;background:#fff;color:var(--ink)}
+#hidBox p{margin:0;font-size:12px;color:var(--sub);line-height:1.6}
+#hidState{font-weight:700;font-size:16px}
+#hidState.wait{color:var(--ok)}
+#hidState.off{color:var(--ng)}
 .zoomRow{display:flex;align-items:center;gap:10px;margin-top:8px;font-size:13px;color:var(--sub)}
 .zoomRow input{flex:1}
 .zoomRow b{min-width:3em;text-align:right;color:var(--ink)}
@@ -81,6 +91,10 @@ li.conf{background:var(--warnbg)}
   </div>
 
   <div class="card">
+    <div class="modes">
+      <button type="button" id="modeCam">📷 スマホのカメラ</button>
+      <button type="button" id="modeHid">⌨️ 専用スキャナー</button>
+    </div>
     <div id="scanner">
       <video id="cam" playsinline muted autoplay></video>
       <div class="frame" id="frame" style="display:none"></div>
@@ -88,6 +102,12 @@ li.conf{background:var(--warnbg)}
       <div id="startBox">
         <button type="button" id="startBtn">📷 スキャン開始</button>
         <p id="startMsg">カメラの使用を求められたら「許可」を押してください</p>
+      </div>
+      <div id="hidBox">
+        <div class="big">⌨️</div>
+        <div id="hidState" class="wait">スキャン待機中</div>
+        <input id="hidInput" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="ここにスキャン結果が入ります" aria-label="スキャナー入力">
+        <p>専用スキャナーでQRコードを読み取ってください。<br>赤字になったら、この枠をタップしてから読み取ってください。<br>文字がおかしい場合は、パソコンの入力を「半角英数」にしてください。</p>
       </div>
       <div id="flash"></div>
     </div>
@@ -358,6 +378,65 @@ $("file").onchange = async e => {
     if (t) handleText(t); else showResult("ng", "QRコードが見つかりません", "近づいて撮り直してください");
   } catch (err) { showResult("ng", "画像を読み込めませんでした"); }
 };
+
+// ---- 専用スキャナー（キーボード入力型：読み取った文字＋Enterを送る機器） ----
+let mode = "cam", hidTimer = null;
+const hidInput = $("hidInput");
+function hidProcess() {
+  clearTimeout(hidTimer);
+  const v = hidInput.value.replace(/[\r\n\t]+/g, " ").trim();
+  hidInput.value = "";
+  if (!v) return;
+  if (busy || picking) { setTimeout(() => handleText(v), 400); return; }
+  handleText(v);
+}
+hidInput.addEventListener("keydown", e => {
+  if (e.isComposing) return;
+  if (e.key === "Enter" || e.key === "Tab") { e.preventDefault(); hidProcess(); }
+});
+hidInput.addEventListener("input", () => {
+  clearTimeout(hidTimer);
+  // Enterを送らないスキャナー向け：入力が0.5秒止まったら確定
+  hidTimer = setTimeout(hidProcess, 500);
+});
+function hidFocusState() {
+  const on = document.activeElement === hidInput && document.hasFocus();
+  const s = $("hidState"); s.className = on ? "wait" : "off";
+  s.textContent = on ? "スキャン待機中" : "ここをタップしてから読み取ってください";
+}
+function hidRefocus() {
+  if (mode !== "hid") return;
+  const a = document.activeElement;
+  if (a && a !== hidInput && ["SELECT", "INPUT", "TEXTAREA"].includes(a.tagName)) { hidFocusState(); return; }
+  try { hidInput.focus({ preventScroll: true }); } catch (e) { hidInput.focus(); }
+  hidFocusState();
+}
+hidInput.addEventListener("focus", hidFocusState);
+hidInput.addEventListener("blur", () => { hidFocusState(); setTimeout(hidRefocus, 400); });
+window.addEventListener("focus", () => setTimeout(hidRefocus, 100));
+window.addEventListener("blur", hidFocusState);
+$("hidBox").addEventListener("click", hidRefocus);
+[dateEl, cohortEl].forEach(el => el.addEventListener("change", () => setTimeout(hidRefocus, 200)));
+function setMode(m) {
+  mode = m;
+  try { localStorage.setItem("att_mode", m); } catch (e) {}
+  $("modeCam").classList.toggle("on", m === "cam");
+  $("modeHid").classList.toggle("on", m === "hid");
+  if (m === "hid") {
+    if (stream) stopScan();
+    $("startBox").style.display = "none"; $("hidBox").style.display = "flex";
+    $("photoBtn").style.display = "none";
+    hidRefocus();
+  } else {
+    $("hidBox").style.display = "none"; $("startBox").style.display = "flex";
+    hidInput.blur();
+  }
+}
+function unlockAudio() { try { actx = actx || new (window.AudioContext || window.webkitAudioContext)(); if (actx.state === "suspended") actx.resume(); } catch (e) {} }
+$("modeCam").onclick = () => { unlockAudio(); setMode("cam"); };
+$("modeHid").onclick = () => { unlockAudio(); setMode("hid"); };
+document.addEventListener("pointerdown", unlockAudio, { once: true });
+(function () { let m = "cam"; try { m = localStorage.getItem("att_mode") || "cam"; } catch (e) {} setMode(m === "hid" ? "hid" : "cam"); })();
 
 dateEl.onchange = () => { marks = []; render(); load(false); };
 cohortEl.onchange = () => { try { localStorage.setItem("att_cohort", cohortEl.value); } catch (e) {} render(); };
